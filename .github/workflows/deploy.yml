@@ -1,0 +1,129 @@
+name: Build and deploy httpd site
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+jobs:
+
+  validate:
+    name: Validate HTML files
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout the code
+        uses: actions/checkout@v4
+
+      - name: Check index.html exists and is not empty
+        run: |
+          if [ ! -s index.html ]; then
+            echo "ERROR: index.html is missing or empty!"
+            exit 1
+          fi
+          echo "index.html is OK"
+
+      - name: Check about.html exists and is not empty
+        run: |
+          if [ ! -s about.html ]; then
+            echo "ERROR: about.html is missing or empty!"
+            exit 1
+          fi
+          echo "about.html is OK"
+
+      - name: Check httpd.conf exists
+        run: |
+          if [ ! -f httpd.conf ]; then
+            echo "ERROR: httpd.conf is missing!"
+            exit 1
+          fi
+          echo "httpd.conf is OK"
+
+  build:
+    name: Package the website
+    runs-on: ubuntu-latest
+    needs: validate
+
+    steps:
+      - name: Checkout the code
+        uses: actions/checkout@v4
+
+      - name: Create website package (zip)
+        run: |
+          zip -r website-package.zip index.html about.html httpd.conf
+          echo "Package created:"
+          ls -lh website-package.zip
+
+      - name: Upload package as artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: website-package
+          path: website-package.zip
+          retention-days: 7
+
+  deploy:
+    name: Deploy and smoke test
+    runs-on: ubuntu-latest
+    needs: build
+
+    steps:
+      - name: Checkout the code
+        uses: actions/checkout@v4
+
+      - name: Start Apache httpd in Docker
+        run: |
+          docker run -d \
+            --name test-httpd \
+            -p 8080:80 \
+            -v ${{ github.workspace }}/index.html:/usr/local/apache2/htdocs/index.html \
+            -v ${{ github.workspace }}/about.html:/usr/local/apache2/htdocs/about.html \
+            -v ${{ github.workspace }}/httpd.conf:/usr/local/apache2/conf/httpd.conf \
+            httpd:2.4
+          echo "Apache container started"
+
+      - name: Wait for Apache to be ready
+        run: sleep 5
+
+      - name: Smoke test — check homepage loads
+        run: |
+          STATUS=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:8080)
+          echo "HTTP status: $STATUS"
+          if [ "$STATUS" != "200" ]; then
+            echo "FAIL: Homepage did not return 200!"
+            docker logs test-httpd
+            exit 1
+          fi
+          echo "PASS: Homepage returned 200 OK"
+
+      - name: Smoke test — check about page loads
+        run: |
+          STATUS=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:8080/about.html)
+          echo "HTTP status: $STATUS"
+          if [ "$STATUS" != "200" ]; then
+            echo "FAIL: About page did not return 200!"
+            exit 1
+          fi
+          echo "PASS: About page returned 200 OK"
+
+      - name: Smoke test — check page content
+        run: |
+          CONTENT=$(curl -s http://localhost:8080)
+          if echo "$CONTENT" | grep -q "Hello from Apache httpd"; then
+            echo "PASS: Page content is correct"
+          else
+            echo "FAIL: Expected content not found"
+            echo "Got: $CONTENT"
+            exit 1
+          fi
+
+      - name: Print deployment summary
+        run: |
+          echo "============================="
+          echo "Deployment successful!"
+          echo "All smoke tests passed."
+          echo "Files deployed:"
+          ls -la index.html about.html httpd.conf
+          echo "============================="
